@@ -1,0 +1,663 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>小瑪莉抽獎 (自動縮放名單+自訂金額)</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    <style>
+        :root {
+            --bg-color: #050505;
+            --slot-bg: #2c3e50;
+            --slot-border: #f39c12;
+            --active-bg: #fff;
+            --active-glow: #e74c3c;
+            --text-color: #fff;
+            --font-size-slot: 22px;
+            
+            /* 動態變數：由 JS 控制 */
+            --log-item-height: 80px; 
+            --font-size-log-name: 20px;
+            --font-size-log-amt: 16px;
+        }
+
+        * { box-sizing: border-box; }
+
+        body {
+            font-family: 'Microsoft JhengHei', 'Segoe UI', sans-serif;
+            background-color: var(--bg-color);
+            margin: 0;
+            padding: 0;
+            height: 100vh;
+            width: 100vw;
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+        }
+
+        /* 控制列 */
+        .controls {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            z-index: 200;
+            background: rgba(50, 50, 50, 0.9);
+            padding: 8px;
+            border-radius: 8px;
+            border: 1px solid #777;
+            display: flex;
+            gap: 10px;
+            align-items: center;
+            transition: opacity 0.3s, transform 0.3s;
+        }
+        .controls.hidden { 
+            opacity: 0; 
+            pointer-events: none; 
+            transform: translateY(-20px);
+        }
+
+        .btn-upload {
+            background: #2980b9; color: white; padding: 6px 12px;
+            border-radius: 4px; cursor: pointer; font-size: 14px;
+            border: 1px solid #3498db;
+        }
+        #statusMsg { color: #ddd; font-size: 13px; }
+
+        /* 機台主體 */
+        .machine-wrapper {
+            width: 100vw;
+            height: 100vh;
+            padding: 20px;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+
+        .grid-layout {
+            display: grid;
+            gap: 4px;
+        }
+
+        /* 四周格子 */
+        .slot {
+            background-color: var(--slot-bg);
+            border: 2px solid var(--slot-border);
+            border-radius: 6px;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            font-weight: bold;
+            font-size: var(--font-size-slot);
+            color: var(--text-color);
+            text-align: center;
+            line-height: 1.2;
+            padding: 0 4px;
+            user-select: none;
+            box-shadow: inset 0 0 8px rgba(0,0,0,0.8);
+            overflow: hidden;
+            white-space: nowrap;
+            text-overflow: ellipsis;
+        }
+
+        .slot.active {
+            background-color: var(--active-bg);
+            color: var(--active-glow);
+            border-color: #ff0000;
+            box-shadow: 0 0 20px #ff0000, inset 0 0 5px #ff0000;
+            z-index: 10;
+            text-shadow: 0 0 2px rgba(0,0,0,0.2);
+            transform: scale(1.05);
+        }
+
+        /* 中間控制台 */
+        .center-panel {
+            background-color: #1a1a1a;
+            border: 3px solid #8e44ad;
+            border-radius: 10px;
+            display: flex;
+            flex-direction: column;
+            padding: 10px;
+            gap: 8px;
+            overflow: hidden;
+            box-shadow: inset 0 0 40px rgba(0,0,0,1);
+        }
+
+        .panel-title {
+            text-align: center; color: #f1c40f; 
+            font-size: 18px; font-weight: bold; margin: 0;
+            text-shadow: 0 0 5px #f1c40f;
+            flex-shrink: 0;
+        }
+
+        /* 金額選擇區 (按鈕 + 輸入框) */
+        .bet-area {
+            display: flex;
+            flex-direction: column;
+            gap: 5px;
+            flex-shrink: 0;
+        }
+
+        .bet-options {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 6px;
+        }
+        .bet-btn {
+            background: #333; color: #ccc; border: 1px solid #555;
+            padding: 5px; cursor: pointer; border-radius: 4px;
+            font-size: 14px; text-align: center; font-family: monospace;
+        }
+        .bet-btn.selected {
+            background: #d35400; color: #fff; border-color: #e67e22;
+            font-weight: bold; box-shadow: 0 0 8px #d35400;
+        }
+
+        /* 自訂金額輸入框 */
+        .custom-input-group {
+            display: flex;
+            align-items: center;
+            gap: 5px;
+            background: #222;
+            padding: 4px 8px;
+            border-radius: 4px;
+            border: 1px solid #444;
+        }
+        .custom-input-group label { font-size: 12px; color: #aaa; white-space: nowrap; }
+        .custom-input-group input {
+            background: transparent; border: none; color: #f1c40f;
+            font-family: monospace; font-size: 16px; font-weight: bold;
+            width: 100%; outline: none; text-align: right;
+        }
+        /* 移除 input number 的箭頭 */
+        input::-webkit-outer-spin-button,
+        input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+
+        /* START 按鈕 */
+        .start-btn {
+            background: linear-gradient(to bottom, #c0392b, #962d22);
+            color: white; border: none;
+            padding: 6px 30px;
+            font-size: 1.2rem;
+            font-weight: 900;
+            border-radius: 20px;
+            cursor: pointer;
+            box-shadow: 0 3px 0 #681f18, 0 5px 10px rgba(0,0,0,0.5);
+            align-self: center;
+            margin: 2px 0;
+            flex-shrink: 0;
+        }
+        .start-btn:active { transform: translateY(2px); box-shadow: 0 1px 0 #681f18; }
+        .start-btn:disabled { background: #444; color: #777; box-shadow: none; cursor: not-allowed; }
+
+        /* --- 中獎紀錄 (自動縮放版) --- */
+        .log-area {
+            flex-grow: 1;
+            background: #0a0a0a;
+            border: 1px solid #444;
+            padding: 4px;
+            overflow: hidden; /* 禁止捲動 */
+            
+            /* Grid 設定：固定 4 欄 */
+            display: grid;
+            grid-template-columns: repeat(4, 1fr); 
+            /* 列高由 JS 動態計算 */
+            grid-auto-rows: var(--log-item-height);
+            gap: 4px;
+            align-content: start;
+        }
+        
+        .log-item { 
+            background: #222;
+            border: 1px solid #555;
+            border-radius: 6px;
+            height: 100%; /* 填滿 Grid Row 高度 */
+            
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            gap: 2px;
+            
+            box-shadow: 0 2px 5px rgba(0,0,0,0.5);
+            animation: popIn 0.3s ease-out;
+            overflow: hidden;
+        }
+
+        @keyframes popIn {
+            0% { transform: scale(0.5); opacity: 0; }
+            100% { transform: scale(1); opacity: 1; }
+        }
+        
+        .log-item .name { 
+            color: #2ecc71; 
+            font-weight: bold; 
+            font-size: var(--font-size-log-name);
+            line-height: 1.1;
+            text-align: center;
+            word-break: break-all;
+            padding: 0 2px;
+        }
+        .log-item .amt { 
+            color: #f1c40f; 
+            font-weight: bold;
+            font-size: var(--font-size-log-amt);
+        }
+
+        .remain-count {
+            text-align: center; color: #666; font-size: 12px; margin-top: auto; flex-shrink: 0;
+        }
+    </style>
+</head>
+<body>
+
+<div class="controls">
+    <label for="excelInput" class="btn-upload">📂 匯入 Excel</label>
+    <input type="file" id="excelInput" accept=".xlsx, .xls" style="display:none">
+    <span id="statusMsg">請匯入名單</span>
+</div>
+
+<div class="machine-wrapper" id="wrapper">
+    <div class="grid-layout" id="machineGrid">
+        <!-- JS 動態生成 -->
+        <div class="center-panel" id="centerPanel">
+            <div class="panel-title">LUCKY DRAW</div>
+            
+            <div class="bet-area">
+                <div class="bet-options" id="betOptions"></div>
+                <div class="custom-input-group">
+                    <label>自訂金額 $</label>
+                    <input type="number" id="customAmountInput" value="3000" placeholder="輸入金額">
+                </div>
+            </div>
+            
+            <button class="start-btn" id="startBtn" onclick="startGame()" disabled>START</button>
+            
+            <div class="log-area" id="logArea">
+                <!-- 中獎名單 -->
+            </div>
+            <div class="remain-count" id="remainCount"></div>
+        </div>
+    </div>
+</div>
+
+<script>
+    // --- 1. 音效管理器 ---
+    const AudioSys = {
+        ctx: null,
+        init: function() {
+            if (!this.ctx) {
+                this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+            }
+            if (this.ctx.state === 'suspended') this.ctx.resume();
+        },
+        playTone: function(freq, type, duration, vol = 0.1) {
+            if (!this.ctx) this.init();
+            const osc = this.ctx.createOscillator();
+            const gain = this.ctx.createGain();
+            osc.type = type;
+            osc.frequency.setValueAtTime(freq, this.ctx.currentTime);
+            gain.gain.setValueAtTime(0, this.ctx.currentTime);
+            gain.gain.linearRampToValueAtTime(vol, this.ctx.currentTime + 0.01);
+            gain.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + duration);
+            osc.connect(gain);
+            gain.connect(this.ctx.destination);
+            osc.start();
+            osc.stop(this.ctx.currentTime + duration);
+        },
+        playMove: function() { this.playTone(880, 'square', 0.08, 0.05); },
+        playStart: function() {
+            this.playTone(440, 'sawtooth', 0.1, 0.1);
+            setTimeout(() => this.playTone(880, 'sawtooth', 0.2, 0.1), 100);
+        },
+        playPass: function() {
+            this.playTone(150, 'sawtooth', 0.3, 0.1);
+            setTimeout(() => this.playTone(100, 'sawtooth', 0.3, 0.1), 150);
+        },
+        playWin: function() {
+            const now = this.ctx.currentTime;
+            const notes = [523.25, 659.25, 783.99, 1046.50, 1318.51, 1567.98]; 
+            notes.forEach((freq, i) => {
+                setTimeout(() => this.playTone(freq, 'square', 0.1, 0.1), i * 80);
+            });
+            setTimeout(() => {
+                this.playTone(523.25, 'triangle', 0.5, 0.2);
+                this.playTone(1046.50, 'triangle', 0.5, 0.2);
+            }, notes.length * 80);
+        }
+    };
+
+    // --- 2. 全域變數 ---
+    let allParticipants = [];
+    let uiSlots = [];
+    let isRunning = false;
+    const amounts = [3000, 5000, 10000, 20000, 30000, 50000];
+    let currentAmount = 3000;
+
+    // --- 3. 初始化金額控制 ---
+    const betContainer = document.getElementById('betOptions');
+    const customInput = document.getElementById('customAmountInput');
+
+    // 產生按鈕
+    amounts.forEach((amt, index) => {
+        const btn = document.createElement('div');
+        btn.className = `bet-btn ${index === 0 ? 'selected' : ''}`;
+        btn.innerText = `$${amt}`;
+        btn.onclick = () => {
+            if(isRunning) return;
+            setAmount(amt);
+            // 更新 UI
+            document.querySelectorAll('.bet-btn').forEach(b => b.classList.remove('selected'));
+            btn.classList.add('selected');
+        };
+        betContainer.appendChild(btn);
+    });
+
+    // 自訂金額輸入監聽
+    customInput.addEventListener('input', (e) => {
+        if(isRunning) return;
+        const val = parseInt(e.target.value);
+        if (!isNaN(val)) {
+            currentAmount = val;
+            // 移除按鈕選取狀態，表示目前是自訂金額
+            document.querySelectorAll('.bet-btn').forEach(b => b.classList.remove('selected'));
+        }
+    });
+
+    function setAmount(amt) {
+        currentAmount = amt;
+        customInput.value = amt;
+    }
+
+    // --- 4. Excel 匯入 ---
+    document.getElementById('excelInput').addEventListener('change', function(e) {
+        const file = e.target.files[0];
+        if (!file) return;
+        AudioSys.init();
+        const reader = new FileReader();
+        reader.onload = function(e) {
+            const data = new Uint8Array(e.target.result);
+            const workbook = XLSX.read(data, {type: 'array'});
+            const worksheet = workbook.Sheets[workbook.SheetNames[0]];
+            const jsonData = XLSX.utils.sheet_to_json(worksheet, {header: 1});
+            
+            let names = jsonData.flat().filter(n => n && typeof n !== 'undefined');
+            if (names.length > 0 && ['Name','名單','姓名'].includes(names[0])) names.shift();
+
+            if (names.length < 10) {
+                alert("名單過少，建議至少 10 人");
+                return;
+            }
+
+            allParticipants = names;
+            updateStatus();
+            initMachine();
+        };
+        reader.readAsArrayBuffer(file);
+    });
+
+    function updateStatus() {
+        document.getElementById('statusMsg').innerText = `剩餘 ${allParticipants.length} 人`;
+        document.getElementById('remainCount').innerText = `剩餘: ${allParticipants.length} 人`;
+        document.getElementById('startBtn').disabled = allParticipants.length === 0;
+    }
+
+    function shuffleArray(array) {
+        for (let i = array.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            [array[i], array[j]] = [array[j], array[i]];
+        }
+    }
+
+    // --- 5. Grid 計算 ---
+    function initMachine() {
+        const gridContainer = document.getElementById('machineGrid');
+        const centerPanel = document.getElementById('centerPanel');
+        const wrapper = document.getElementById('wrapper');
+        
+        gridContainer.innerHTML = ''; 
+        gridContainer.appendChild(centerPanel);
+        uiSlots = [];
+
+        let displayList = [...allParticipants];
+        if (displayList.length % 2 !== 0) displayList.push("Pass");
+        
+        const N = displayList.length;
+        if (N === 0) return;
+
+        const availW = wrapper.clientWidth - 40; 
+        const availH = wrapper.clientHeight - 40;
+        const screenRatio = availW / availH;
+        const K = N / 2 + 2;
+        
+        let rows = Math.round(K / (screenRatio + 1));
+        let cols = K - rows;
+
+        if (rows < 4) { rows = 4; cols = K - rows; }
+        if (cols < 4) { cols = 4; rows = K - rows; }
+
+        const maxCellW = Math.floor(availW / cols);
+        const maxCellH = Math.floor(availH / rows);
+        let cellSize = Math.min(maxCellW, maxCellH);
+        
+        gridContainer.style.gridTemplateColumns = `repeat(${cols}, ${cellSize}px)`;
+        gridContainer.style.gridTemplateRows = `repeat(${rows}, ${cellSize}px)`;
+
+        centerPanel.style.gridColumn = `2 / span ${cols - 2}`;
+        centerPanel.style.gridRow = `2 / span ${rows - 2}`;
+
+        const pathCoords = [];
+        for (let c = 1; c <= cols; c++) pathCoords.push({r: 1, c: c});
+        for (let r = 2; r <= rows; r++) pathCoords.push({r: r, c: cols});
+        for (let c = cols - 1; c >= 1; c--) pathCoords.push({r: rows, c: c});
+        for (let r = rows - 1; r >= 2; r--) pathCoords.push({r: r, c: 1});
+
+        displayList.forEach((name, i) => {
+            const slot = document.createElement('div');
+            slot.className = 'slot';
+            slot.innerText = name;
+            
+            if (cellSize < 30) {
+                slot.style.fontSize = Math.max(10, cellSize * 0.6) + 'px';
+            } else {
+                slot.style.fontSize = '22px';
+            }
+
+            if (name === "Pass") {
+                slot.style.color = "#555";
+                slot.style.fontSize = "12px";
+            }
+
+            if (pathCoords[i]) {
+                slot.style.gridRow = pathCoords[i].r;
+                slot.style.gridColumn = pathCoords[i].c;
+                gridContainer.appendChild(slot);
+                uiSlots.push(slot);
+            }
+        });
+    }
+
+    // --- 6. 遊戲邏輯 ---
+    let currentIndex = 0;
+    let speed = 50;
+    let steps = 0;
+    let maxSteps = 0;
+
+    function startGame() {
+        if (isRunning || allParticipants.length === 0) return;
+        
+        AudioSys.init();
+        if (!document.getElementById('startBtn').disabled) {
+            AudioSys.playStart();
+        }
+
+        document.querySelector('.controls').classList.add('hidden');
+        document.getElementById('customAmountInput').disabled = true; // 鎖定輸入
+        isRunning = true;
+        document.getElementById('startBtn').disabled = true;
+
+        let winnerName = allParticipants.length % 2 !== 0 
+            ? [...allParticipants, "Pass"][Math.floor(Math.random() * (allParticipants.length + 1))]
+            : allParticipants[Math.floor(Math.random() * allParticipants.length)];
+
+        let winnerIndex = -1;
+        uiSlots.forEach((slot, index) => {
+            if (slot.innerText === winnerName) winnerIndex = index;
+        });
+
+        const currentPos = currentIndex;
+        const rounds = 3; 
+        const totalSlots = uiSlots.length;
+        
+        maxSteps = (totalSlots * rounds) + (winnerIndex - currentPos + totalSlots) % totalSlots;
+        
+        steps = 0;
+        speed = 50;
+        runLoop(winnerIndex, winnerName);
+    }
+
+    function runLoop(winnerIndex, winnerName) {
+        uiSlots[currentIndex].classList.remove('active');
+        
+        currentIndex++;
+        if (currentIndex >= uiSlots.length) currentIndex = 0;
+        
+        uiSlots[currentIndex].classList.add('active');
+        AudioSys.playMove();
+
+        steps++;
+
+        if (steps > maxSteps - 20) speed += 15;
+        else if (steps < 10) speed -= 2;
+
+        if (steps < maxSteps) {
+            setTimeout(() => runLoop(winnerIndex, winnerName), speed);
+        } else {
+            endGame(winnerIndex, winnerName);
+        }
+    }
+
+    function endGame(winnerIndex, winnerName) {
+        const winnerSlot = uiSlots[winnerIndex];
+
+        if (winnerName === "Pass") {
+            AudioSys.playPass();
+            let flash = 0;
+            const timer = setInterval(() => {
+                winnerSlot.classList.toggle('active');
+                flash++;
+                if (flash > 4) {
+                    clearInterval(timer);
+                    winnerSlot.classList.add('active');
+                    setTimeout(() => {
+                        isRunning = false;
+                        startGame(); 
+                    }, 800);
+                }
+            }, 100);
+            return;
+        }
+
+        AudioSys.playWin();
+        let flash = 0;
+        const timer = setInterval(() => {
+            winnerSlot.classList.toggle('active');
+            flash++;
+            if (flash > 10) {
+                clearInterval(timer);
+                winnerSlot.classList.add('active');
+                addLog(winnerName, currentAmount);
+                
+                setTimeout(() => {
+                    handleRemovalAndReset(winnerName);
+                }, 2500);
+            }
+        }, 100);
+    }
+
+    function handleRemovalAndReset(winnerName) {
+        allParticipants = allParticipants.filter(p => p !== winnerName);
+        
+        if (allParticipants.length === 0) {
+            alert("🎉 抽獎結束！所有名單已抽出。");
+            updateStatus();
+            isRunning = false;
+            document.querySelector('.controls').classList.remove('hidden');
+            document.getElementById('customAmountInput').disabled = false;
+            return;
+        }
+
+        shuffleArray(allParticipants);
+        initMachine();
+        updateStatus();
+
+        isRunning = false;
+        document.querySelector('.controls').classList.remove('hidden');
+        document.getElementById('startBtn').disabled = false;
+        document.getElementById('customAmountInput').disabled = false;
+        currentIndex = 0;
+    }
+
+    // --- 7. 中獎名單自動縮放邏輯 ---
+    function addLog(name, amount) {
+        const div = document.createElement('div');
+        div.className = 'log-item';
+        div.innerHTML = `<span class="name">${name}</span> <span class="amt">$${amount}</span>`;
+        
+        const logArea = document.getElementById('logArea');
+        logArea.appendChild(div);
+        
+        // 呼叫自動縮放計算
+        fitLogItems();
+    }
+
+    function fitLogItems() {
+        const container = document.getElementById('logArea');
+        const items = container.children;
+        const count = items.length;
+        if (count === 0) return;
+
+        // 取得容器可用高度
+        const containerH = container.clientHeight;
+        
+        // 計算需要幾列 (固定 4 欄)
+        const rows = Math.ceil(count / 4);
+        
+        // 計算每列最大高度 (扣除 gap)
+        // gap 是 4px, 總 gap = (rows - 1) * 4
+        const gapTotal = Math.max(0, (rows - 1) * 4);
+        const availableH = containerH - gapTotal;
+        
+        // 算出平均高度
+        let itemHeight = availableH / rows;
+        
+        // 設定上限，避免只有 1 個時超級大
+        if (itemHeight > 80) itemHeight = 80;
+        
+        // 設定 CSS 變數
+        document.documentElement.style.setProperty('--log-item-height', `${itemHeight}px`);
+        
+        // 根據高度動態調整字體大小 (比例係數可微調)
+        const newNameSize = Math.max(10, itemHeight * 0.35); // 名字約佔 35%
+        const newAmtSize = Math.max(8, itemHeight * 0.25);   // 金額約佔 25%
+        
+        document.documentElement.style.setProperty('--font-size-log-name', `${newNameSize}px`);
+        document.documentElement.style.setProperty('--font-size-log-amt', `${newAmtSize}px`);
+    }
+
+    let resizeTimer;
+    window.addEventListener('resize', () => {
+        clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(() => {
+            if (!isRunning && allParticipants.length > 0) {
+                initMachine();
+            }
+            fitLogItems(); // 視窗改變時也要重算名單大小
+        }, 200);
+    });
+
+</script>
+
+</body>
+</html>
